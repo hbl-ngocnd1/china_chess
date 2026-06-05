@@ -5,9 +5,9 @@
 #include <arpa/inet.h>
 #include <string.h>
 #include <stdlib.h>
+#include <unistd.h>
 //giao dien
 #include <gtk/gtk.h>
-#include <stdlib.h>
 #include "wiget.c"
 struct userinfo {
   int flag;/*trag thai tien tr*/
@@ -19,9 +19,9 @@ struct userinfo {
 void convertUserinfoToString(struct userinfo acc,char str[1024]){
   memset(str,0,1024);
   //flag
-  char str_flag[3];
+  char str_flag[12];
   //itoa(acc.flag,str_flag,10);
-  snprintf(str_flag, 10, "%d", acc.flag);
+  snprintf(str_flag, sizeof(str_flag), "%d", acc.flag);
   strcat(str,str_flag);
   strcat(str,"|");
   //username
@@ -31,13 +31,13 @@ void convertUserinfoToString(struct userinfo acc,char str[1024]){
   strcat(str,acc.pass);
   strcat(str,"|");
   //success
-  char str_succe[1];
-  snprintf(str_succe, 10, "%d",acc.success);
+  char str_succe[12];
+  snprintf(str_succe, sizeof(str_succe), "%d",acc.success);
   strcat(str,str_succe);
   strcat(str,"|");
   //error
-  char str_err[3];
-  snprintf(str_err, 10, "%d", acc.errornumber);
+  char str_err[12];
+  snprintf(str_err, sizeof(str_err), "%d", acc.errornumber);
   strcat(str,str_err);
   strcat(str,"|");
 }
@@ -66,12 +66,12 @@ static void login_funtion(GtkButton *button, gpointer data){
   if(strcmp(pass,"")==0){ gtk_label_set_text(label_result,"Mat khau khong duoc de trong");return;}
   //validate va gui len server thong diep dang nhap
   acc.flag=0;
-  strcpy(acc.username,accl);
-  strcpy(acc.pass,pass);
+  snprintf(acc.username,sizeof(acc.username),"%s",accl);
+  snprintf(acc.pass,sizeof(acc.pass),"%s",pass);
   convertUserinfoToString(acc,buff);
   send(sockfd,buff,1024,0);
-  recv(sockfd,buff,1024,0);
- 
+  if(recv(sockfd,buff,1024,0) <= 0){ gtk_label_set_text(label_result,"Mat ket noi toi server"); return; }
+
   if(buff[0] == 5){
     gtk_label_set_text(label_result,"Dang nhap thanh cong");
     session = 1;
@@ -99,11 +99,11 @@ static void singup_function(GtkButton *button, gpointer data){
   if(strcmp(pass,repass)!=0){ gtk_label_set_text(label_result,"go lai mat khau sai");return;}
   else{
     acc.flag=1;//dang ky
-    strcpy(acc.username,accl);
-    strcpy(acc.pass,pass);
+    snprintf(acc.username,sizeof(acc.username),"%s",accl);
+    snprintf(acc.pass,sizeof(acc.pass),"%s",pass);
     convertUserinfoToString(acc,buff);
     send(sockfd,buff,1024,0);
-    recv(sockfd,buff,1024,0);
+    if(recv(sockfd,buff,1024,0) <= 0){gtk_label_set_text(label_result,"Mat ket noi toi server");return;}
     if(buff[0]==5){gtk_label_set_text(label_result,"dang ky thanh cong");return;}
     else if(buff[0]==4){
       gtk_label_set_text(label_result,"Da ton tai tai khoan");return;
@@ -262,7 +262,7 @@ static gboolean button_press_callback (GtkWidget *event_box,GdkEventButton *even
           buff[count] = '\0';
           send(sockfd,buff,1024,0);
    				g_print ("Event box clicked vao o %d\n",i);
-          recv(sockfd,buff,1024,0);
+          if(recv(sockfd,buff,1024,0) <= 0){ move = 91; return TRUE; }
           if(buff[0]==3){
               if(buff[1]==1){ 
        				isMove(a,b,Broad,fixed,move);
@@ -271,16 +271,18 @@ static gboolean button_press_callback (GtkWidget *event_box,GdkEventButton *even
                 fpt = fopen("logfile.txt","w");
                 while(1){
                 recvbyte = recv(sockfd,buff,1024,0);
-                buff[recvbyte+1] = '\0';
+                if(recvbyte <= 0) break;
+                if(recvbyte > 1023) recvbyte = 1023;
+                buff[recvbyte] = '\0';
                 if(buff[0]=='Q') break;
-                fprintf(fpt, "%s",buff);
+                if(fpt) fprintf(fpt, "%s",buff);
                 }
-                fclose(fpt);
+                if(fpt) fclose(fpt);
                 check_play = 0;
                 return TRUE;
-              }         
-              recv(sockfd,buff,1024,0);
-              //Kiem tra thua     
+              }
+              if(recv(sockfd,buff,1024,0) <= 0){ move = 91; return TRUE; }
+              //Kiem tra thua
               move = buff[1];
               i = buff[2];
               printf("%d - %d\n",move,i);   
@@ -292,12 +294,14 @@ static gboolean button_press_callback (GtkWidget *event_box,GdkEventButton *even
                 fpt = fopen("logfile.txt","w");
                 while(1){
                 recvbyte = recv(sockfd,buff,1024,0);
-                buff[recvbyte+1] = '\0';
+                if(recvbyte <= 0) break;
+                if(recvbyte > 1023) recvbyte = 1023;
+                buff[recvbyte] = '\0';
                 if(buff[0]=='Q') break;
-                fprintf(fpt, "%s",buff);
+                if(fpt) fprintf(fpt, "%s",buff);
                 }
-                fclose(fpt);
-                check_play = 0; 
+                if(fpt) fclose(fpt);
+                check_play = 0;
                 return TRUE;
               }
           }
@@ -336,7 +340,7 @@ GtkWidget *play_box2;
 GtkWidget *table;
 GtkWidget *label1;
 GtkWidget *label2;
-gtk_init(0,0);
+gtk_init(NULL,NULL);
 window1 = gtk_window_new(GTK_WINDOW_TOPLEVEL);
 gtk_window_set_position(GTK_WINDOW(window1), GTK_WIN_POS_CENTER);
 table = gtk_table_new(100,100, FALSE);

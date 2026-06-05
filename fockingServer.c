@@ -4,6 +4,8 @@
 #include <arpa/inet.h>
 #include <sys/wait.h>
 #include <signal.h>
+#include <unistd.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -58,7 +60,9 @@ short GetHumanMove(int from,int t){
     while(1){
     //nhan du lieu tu client
     revedBytes = recv(conn_sock,buff,1024,0);
+    if(revedBytes <= 0) return -1; /* client disconnected or error */
     if(buff[0] == 3){
+    if(revedBytes > 1023) revedBytes = 1023;
     buff[revedBytes] = '\0';
     from = (int)buff[1];
     t = (int)buff[2];
@@ -79,21 +83,20 @@ int findAcc(char name[30]){
     FILE *f;
     char filename[] = "data.txt";
     f=fopen(filename,"r");
+    if(f == NULL) return 0;
     char buf[81];
     char str[30];
     char *token;
-    while (!feof(f))
-    {
-    if (fgets(buf,81,f) != NULL ){
-    buf[strlen(buf)] = '\0'; // eat the newline fgets() stores
+    while (fgets(buf,81,f) != NULL ){
+    buf[strcspn(buf,"\r\n")] = '\0'; // eat the newline fgets() stores
     token=strtok(buf,"\t");
-    strcpy(str,token);
+    if(token == NULL) continue;
+    snprintf(str,sizeof(str),"%s",token);
     printf("%s-%s\n",name,str);
     if((strcmp(name,str))==0){
         fclose(f);
         return 1;
         }
-    }
   }
   fclose(f);
   return 0;
@@ -102,24 +105,24 @@ int checklogin(char name[30],char pass[30]){
     FILE *f;
     char filename[] = "data.txt";
     f=fopen(filename,"r");
+    if(f == NULL) return -1;
     char buf[81];
     char str[30];
     char password[30];
     char *token;
-    while(!feof(f))
-    {
-    if (fgets(buf,81,f) != NULL ){
-    buf[strlen(buf)] = '\0'; // eat the newline fgets() stores
+    while (fgets(buf,81,f) != NULL ){
+    buf[strcspn(buf,"\r\n")] = '\0'; // eat the newline fgets() stores
     token=strtok(buf,"\t");
-    strcpy(str,token);
+    if(token == NULL) continue;
+    snprintf(str,sizeof(str),"%s",token);
     if((strcmp(name,str))==0){
         token = strtok(NULL,"\n");
-        strcpy(password,token);
+        if(token == NULL){ fclose(f); return 0; }
+        snprintf(password,sizeof(password),"%s",token);
         if(strcmp(password,pass)==0){fclose(f);return 1;}
         fclose(f);
         return 0;
         }
-    }
   }
   fclose(f);
   return -1;
@@ -328,11 +331,14 @@ void ComputerThink(void)
 }
 
 void sig_chld(int signo){
-    pid_t pid;
-    int stat;
-    while((pid = waitpid(-1, &stat, WNOHANG))>0)
-    printf("child %d terminated\n", pid);
-    return;
+    /* Reap all terminated children. Keep this async-signal-safe:
+     * do NOT call printf() here (it is not reentrant and races with the
+     * parent's own stdio, which corrupts state and crashes the server). */
+    (void)signo;
+    int saved_errno = errno;
+    while(waitpid(-1, NULL, WNOHANG) > 0)
+        ;
+    errno = saved_errno;
 }
 int check_thang(){
     int k;
@@ -357,7 +363,7 @@ char *indexChar(int i) //Tu xy xac dinh diem
     int temp;
     int j;
     char *nuoc;
-    nuoc = (char*) malloc (3);
+    nuoc = (char*) malloc (4);
     temp = i%9;
     j = (i-temp)/9;
     j = 65 + j;
@@ -380,7 +386,8 @@ char *indexChar(int i) //Tu xy xac dinh diem
 }
 int main(){
 int listen_sock;
-int server_len, client_len;
+int server_len;
+socklen_t client_len;
 struct sockaddr_in server_address;
 struct sockaddr_in client_address;
 
@@ -410,11 +417,13 @@ if (check == -1)
  return 0;
  }
 printf("waiting connect ...\n");
+signal(SIGCHLD,sig_chld);
 while(1) {
 
 client_len = sizeof(client_address);
 conn_sock = accept(listen_sock,(struct sockaddr *)&client_address, &client_len);
 if(conn_sock==-1){
+	if(errno==EINTR) continue; /* interrupted by SIGCHLD; keep serving */
 	printf("error connect\n");
 	return 0;
 }else{
@@ -436,12 +445,14 @@ if(fork() == 0){
     char filename[]="data.txt";
     int stop = 0;
     FILE *f;
-    FILE *result;
+    FILE *result = NULL;
     int login;
-    while((revedBytes = recv(conn_sock,buff,1024,0)) >= 0){
+    while((revedBytes = recv(conn_sock,buff,1024,0)) > 0){
+        if(revedBytes > 1023) revedBytes = 1023;
         buff[revedBytes]='\0';
         token = strtok(buff, s);
-        strcpy(str_flag,token);
+        if(token == NULL) continue;
+        snprintf(str_flag,sizeof(str_flag),"%s",token);
         flag=atoi(str_flag);
         //nhan va kiem tra co bao
         switch(flag){
@@ -450,12 +461,15 @@ if(fork() == 0){
                 //neu khong dung tra ve buff[0]=4 va buff[1] la ma loi
                 printf("Dang nhap\n");
                 token =strtok(NULL,s);
-                strcpy(name,token);
+                if(token == NULL) break;
+                snprintf(name,sizeof(name),"%s",token);
                 token=strtok(NULL,s);
-                strcpy(pass,token);
+                if(token == NULL) break;
+                snprintf(pass,sizeof(pass),"%s",token);
                 login = checklogin(name,pass);
                 if(login==1){
                 result =fopen(name,"w");
+                if(result == NULL){ buff[0] = 4; buff[1] = login; send(conn_sock,buff,1024,0); break; }
                 buff[0] = 5;
                 sentBytes = send(conn_sock,buff,1024,0);
                 }else{
@@ -464,11 +478,13 @@ if(fork() == 0){
                     sentBytes = send(conn_sock,buff,1024,0);
                 }
             break;
-            case 1: 
+            case 1:
                 token =strtok(NULL,s);
-                strcpy(name,token);
+                if(token == NULL) break;
+                snprintf(name,sizeof(name),"%s",token);
                 token=strtok(NULL,s);
-                strcpy(pass,token);
+                if(token == NULL) break;
+                snprintf(pass,sizeof(pass),"%s",token);
                 if(findAcc(name)==1){
                     buff[0] = 4;
                     buff[1] = 1;
@@ -477,6 +493,7 @@ if(fork() == 0){
                     break;
                 }
                 f =fopen(filename,"a");
+                if(f == NULL){ buff[0] = 4; buff[1] = 1; send(conn_sock,buff,1024,0); break; }
                 fprintf(f, "%s\t%s\n",name,pass );
                 fclose(f);
                 buff[0] = 5;
@@ -484,6 +501,7 @@ if(fork() == 0){
                 sentBytes = send(conn_sock,buff,1024,0);
             break;
             case 2:
+                if(result == NULL) break; /* must log in (case 0) before playing */
                 side = 1 ;xside = 0;
                 time (&start );
                 timeinfo = localtime ( &start );
@@ -494,7 +512,12 @@ if(fork() == 0){
                     if(side == computerside){
                         ComputerThink();
                         printf("%d may choi\n",side);
-                        fprintf(result,"%s-%s\n",indexChar(newmove.from),indexChar(newmove.dest));
+                        {
+                        char *cfrom = indexChar(newmove.from);
+                        char *cdest = indexChar(newmove.dest);
+                        fprintf(result,"%s-%s\n",cfrom,cdest);
+                        free(cfrom); free(cdest);
+                        }
                         UpdateNewMove();
                         buff[0] = 3;
                         buff[1] = newmove.from;
@@ -504,9 +527,14 @@ if(fork() == 0){
                         send(conn_sock,buff,1024,0);
                         if(stop == 1)  break;
                     }
-                    else 
-                        if(GetHumanMove(0,1)==0){
-                        fprintf(result,"%s-%s\t",indexChar(newmove.from),indexChar(newmove.dest));
+                    else {
+                        int humanMove = GetHumanMove(0,1);
+                        if(humanMove < 0) break; /* client disconnected */
+                        if(humanMove==0){
+                        char *cfrom = indexChar(newmove.from);
+                        char *cdest = indexChar(newmove.dest);
+                        fprintf(result,"%s-%s\t",cfrom,cdest);
+                        free(cfrom); free(cdest);
                         UpdateNewMove();
                         printf("%d nguoi choi\n",side);                     
                         buff[0] = 3;
@@ -517,7 +545,8 @@ if(fork() == 0){
                         send(conn_sock,buff,1024,0);
                         //tra ve neu di thanh cong
                         if(stop == 1) break;
-                    };
+                        }
+                    }
                     side = xside; xside = 1-xside;
                     printf("%d-%d-%d\n",side,newmove.from,newmove.dest);
             	}
@@ -527,10 +556,12 @@ if(fork() == 0){
             fprintf (result,"time end :%s\n", asctime (timeinfo));
             fclose(result);
             result = fopen(name,"r");
-            while(!feof(result)){
-                if (fgets(buff,81,result) != NULL ){
-                sentBytes=send(conn_sock,buff,1024,0);
+            if(result != NULL){
+                while (fgets(buff,81,result) != NULL ){
+                    sentBytes=send(conn_sock,buff,1024,0);
                 }
+                fclose(result);
+                result = NULL;
             }
             buff[0] = 'Q';
             buff[1] = '\0';
@@ -544,8 +575,7 @@ if(fork() == 0){
     close(conn_sock);
     exit(0);
 }
-signal(SIGCHLD,sig_chld);
 close(conn_sock);
 }
-return 1;
+return 0;
 }
