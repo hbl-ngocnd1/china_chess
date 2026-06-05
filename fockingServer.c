@@ -11,7 +11,31 @@
 #include <stdlib.h>
 #include "defs10.h"
 #include <time.h>
+#include <fcntl.h>
 #include "user.h"
+#include "sha256.c"
+
+/* Generate a random 16-hex-char salt (NUL-terminated, 17 bytes). */
+static void gen_salt(char out[17]){
+    unsigned char raw[8];
+    int got = 0, fd = open("/dev/urandom", O_RDONLY);
+    if (fd >= 0){ got = (read(fd, raw, sizeof(raw)) == (ssize_t)sizeof(raw)); close(fd); }
+    if (!got){ /* fallback: still varies per process/time */
+        unsigned long seed = (unsigned long)time(NULL) ^ ((unsigned long)getpid() << 16);
+        for (int i = 0; i < 8; i++){ raw[i] = (unsigned char)(seed & 0xff); seed = seed * 1103515245UL + 12345UL; }
+    }
+    static const char hx[] = "0123456789abcdef";
+    for (int i = 0; i < 8; i++){ out[i*2] = hx[raw[i] >> 4]; out[i*2+1] = hx[raw[i] & 0xf]; }
+    out[16] = '\0';
+}
+
+/* Compute hex SHA-256 of salt||password into out (65 bytes). */
+static void hash_password(const char *salt, const char *pass, char out[65]){
+    char buf[128];
+    int n = snprintf(buf, sizeof(buf), "%s%s", salt, pass);
+    if (n < 0) n = 0; else if (n > (int)sizeof(buf)) n = (int)sizeof(buf);
+    sha256_hex(buf, (size_t)n, out);
+}
 int conn_sock;
 char buff[1024];
 char Recolor[BOARD_SIZE]= {
@@ -84,10 +108,10 @@ int findAcc(char name[30]){
     char filename[] = "data.txt";
     f=fopen(filename,"r");
     if(f == NULL) return 0;
-    char buf[81];
+    char buf[256];
     char str[30];
     char *token;
-    while (fgets(buf,81,f) != NULL ){
+    while (fgets(buf,sizeof(buf),f) != NULL ){
     buf[strcspn(buf,"\r\n")] = '\0'; // eat the newline fgets() stores
     token=strtok(buf,"\t");
     if(token == NULL) continue;
@@ -106,11 +130,11 @@ int checklogin(char name[30],char pass[30]){
     char filename[] = "data.txt";
     f=fopen(filename,"r");
     if(f == NULL) return -1;
-    char buf[81];
+    char buf[256];
     char str[30];
     char password[30];
     char *token;
-    while (fgets(buf,81,f) != NULL ){
+    while (fgets(buf,sizeof(buf),f) != NULL ){
     buf[strcspn(buf,"\r\n")] = '\0'; // eat the newline fgets() stores
     token=strtok(buf,"\t");
     if(token == NULL) continue;
@@ -118,10 +142,19 @@ int checklogin(char name[30],char pass[30]){
     if((strcmp(name,str))==0){
         token = strtok(NULL,"\n");
         if(token == NULL){ fclose(f); return 0; }
-        snprintf(password,sizeof(password),"%s",token);
-        if(strcmp(password,pass)==0){fclose(f);return 1;}
         fclose(f);
-        return 0;
+        /* Stored field is "salt$hash"; legacy entries are plaintext. */
+        char *sep = strchr(token,'$');
+        if(sep != NULL){
+            char salt[17], calc[65];
+            *sep = '\0';
+            snprintf(salt,sizeof(salt),"%s",token);
+            hash_password(salt,pass,calc);
+            return (strcmp(calc,sep+1)==0) ? 1 : 0;
+        }
+        /* legacy plaintext fallback */
+        snprintf(password,sizeof(password),"%s",token);
+        return (strcmp(password,pass)==0) ? 1 : 0;
         }
   }
   fclose(f);
@@ -494,7 +527,12 @@ if(fork() == 0){
                 }
                 f =fopen(filename,"a");
                 if(f == NULL){ buff[0] = 4; buff[1] = 1; send(conn_sock,buff,1024,0); break; }
-                fprintf(f, "%s\t%s\n",name,pass );
+                {
+                char salt[17], hash[65];
+                gen_salt(salt);
+                hash_password(salt, pass, hash);
+                fprintf(f, "%s\t%s$%s\n", name, salt, hash);
+                }
                 fclose(f);
                 buff[0] = 5;
                 buff[1] = '\0';
