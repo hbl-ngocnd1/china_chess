@@ -1,9 +1,12 @@
 #!/bin/sh
 # Build and run the test suites for the china-chess project.
-# - Server integration tests: start the real server, exercise the protocol,
-#   including an oversized-username overflow attack, and verify it survives.
-# - Client unit tests: compile the real client.c (GTK stubbed) and test the
+# - sha256 unit tests: hash implementation vs known vectors.
+# - engine characterization: locks move generation / search behavior.
+# - server integration: real server over a socket, incl. an oversized-username
+#   overflow attack, verifying it stays alive afterward.
+# - client unit tests: compile the real client.c (GTK stubbed) and test the
 #   buffer-safety of convertUserinfoToString().
+# - at-rest check: stored credential is salt$sha256, never plaintext.
 set -e
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -13,15 +16,19 @@ WORK=$(mktemp -d)
 trap 'kill -9 "$SRV" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 echo ">> building server"
-"$CC" -Wall -o "$WORK/server" "$ROOT/fockingServer.c"
+"$CC" -Wall -o "$WORK/server" "$ROOT/server.c" "$ROOT/engine.c" "$ROOT/auth.c" "$ROOT/sha256.c"
 
 echo ">> building tests"
 "$CC" -Wall -o "$WORK/test_server" "$ROOT/tests/test_server.c"
-"$CC" -Wall -I"$ROOT/tests/stub" -o "$WORK/test_client" "$ROOT/tests/test_client.c"
+"$CC" -Wall -I"$ROOT/tests/stub" -o "$WORK/test_client" "$ROOT/tests/test_client.c" "$ROOT/board.c"
 "$CC" -Wall -o "$WORK/test_sha256" "$ROOT/tests/test_sha256.c"
+"$CC" -Wall -o "$WORK/test_engine" "$ROOT/tests/test_engine.c" "$ROOT/engine.c"
 
 echo ">> running sha256 unit tests"
 "$WORK/test_sha256"; SHA_RC=$?
+
+echo ">> running engine characterization tests"
+"$WORK/test_engine"; ENG_RC=$?
 
 # free the port if a previous run left something behind
 PIDS=$(lsof -nP -iTCP:$PORT -sTCP:LISTEN -t 2>/dev/null || true)
@@ -51,9 +58,9 @@ else
 	echo "  FAIL: unexpected stored format: $LINE"; HASH_RC=1
 fi
 
-if [ "$SHA_RC" -eq 0 ] && [ "$SRV_RC" -eq 0 ] && [ "$CLI_RC" -eq 0 ] && [ "$HASH_RC" -eq 0 ]; then
+if [ "$SHA_RC" -eq 0 ] && [ "$ENG_RC" -eq 0 ] && [ "$SRV_RC" -eq 0 ] && [ "$CLI_RC" -eq 0 ] && [ "$HASH_RC" -eq 0 ]; then
 	echo ">> ALL SUITES PASSED"
 	exit 0
 fi
-echo ">> FAILURES (sha256=$SHA_RC server=$SRV_RC client=$CLI_RC hash=$HASH_RC)"
+echo ">> FAILURES (sha256=$SHA_RC engine=$ENG_RC server=$SRV_RC client=$CLI_RC hash=$HASH_RC)"
 exit 1
